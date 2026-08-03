@@ -2,6 +2,7 @@ require "net/http"
 require "json"
 require "jwt"
 require "uri"
+require "openssl"
 
 # Thin Ghost Admin API client. Knows nothing about podcasts.
 #
@@ -15,6 +16,30 @@ class GhostClient
   API_VERSION = "v5.0"
   TOKEN_TTL = 300
   MAX_RETRIES = 5
+
+  # Ghost Admin API calls are small JSON round-trips, not uploads — a live
+  # request completes in well under a second. 10s/30s catches a genuinely
+  # hung socket long before the Net::HTTP default of 60s each, without being
+  # so tight that a slow-but-alive connection gets killed mid-run.
+  OPEN_TIMEOUT_SECONDS = 10
+  READ_TIMEOUT_SECONDS = 30
+
+  # Statuses worth a backoff-and-retry rather than an immediate failure:
+  # 429 is Ghost's own rate limit; 502/503/504 are edge/upstream wobbles
+  # that are typically transient under load, not real errors.
+  RETRYABLE_STATUSES = [429, 502, 503, 504].freeze
+
+  # Raw exceptions Net::HTTP can raise for a transient network condition.
+  # Deliberately narrow: anything not in this list (NoMethodError and
+  # friends) must keep propagating as a programming error, not get folded
+  # into a per-episode failure.
+  NETWORK_ERRORS = [
+    Errno::ECONNRESET,
+    Net::OpenTimeout,
+    Net::ReadTimeout,
+    SocketError,
+    OpenSSL::SSL::SSLError
+  ].freeze
 
   def initialize(admin_url:, key:)
     @admin_url = admin_url.chomp("/")
@@ -59,8 +84,9 @@ class GhostClient
   def find_by_tag(tag)
     posts = []
     page = 1
+    order = URI.encode_www_form_component("id desc")
     loop do
-      response = parse(request(Net::HTTP::Get, "/posts/?filter=tag:#{tag}&limit=100&page=#{page}"))
+      response = parse(request(Net::HTTP::Get, "/posts/?filter=tag:#{tag}&limit=100&page=#{page}&order=#{order}"))
       posts.concat(response.fetch("posts", []))
       pages = response.dig("meta", "pagination", "pages").to_i
       break if page >= pages
@@ -72,12 +98,13 @@ class GhostClient
 
   private
 
-  # Retries on 429 with exponential backoff. Ghost documents no rate limit
-  # for bulk creation, so this is precautionary rather than tuned.
+  # Retries on 429 and transient upstream errors (502/503/504) with
+  # exponential backoff. Ghost documents no rate limit for bulk creation, so
+  # this is precautionary rather than tuned.
   def request(verb, path, body = nil)
     (0..MAX_RETRIES).each do |attempt|
       response = send_once(verb, path, body)
-      return response unless response.code.to_i == 429 && attempt < MAX_RETRIES
+      return response unless RETRYABLE_STATUSES.include?(response.code.to_i) && attempt < MAX_RETRIES
 
       sleep(backoff_seconds(response, attempt))
     end
@@ -91,9 +118,12 @@ class GhostClient
     req["Content-Type"] = "application/json"
     req.body = JSON.generate(body) if body
 
-    Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https") do |http|
+    Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https",
+      open_timeout: OPEN_TIMEOUT_SECONDS, read_timeout: READ_TIMEOUT_SECONDS) do |http|
       http.request(req)
     end
+  rescue *NETWORK_ERRORS => e
+    raise Error, "network error calling Ghost (#{e.class}): #{e.message}"
   end
 
   # Honours Retry-After when Ghost sends one, otherwise backs off 0.2s, 0.4s…

@@ -139,5 +139,83 @@ RSpec.describe GhostClient do
 
       expect(client.find_by_tag("hash-podcast").map { |p| p["id"] }).to eq(%w[a b])
     end
+
+    it "orders by id descending, so a NULL published_at tie on drafts can't repeat or skip rows across pages" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/")
+        .with(query: hash_including({"filter" => "tag:hash-podcast", "page" => "1", "order" => "id desc"}))
+        .to_return(status: 200, body: '{"posts":[{"id":"a"}],"meta":{"pagination":{"pages":1}}}')
+
+      expect(client.find_by_tag("hash-podcast").map { |p| p["id"] }).to eq(%w[a])
+    end
+  end
+
+  describe "network errors" do
+    it "wraps a raw connection error as a GhostClient::Error naming the underlying error" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_raise(Errno::ECONNRESET)
+
+      expect { client.post_exists?("test-episode") }
+        .to raise_error(GhostClient::Error, /ECONNRESET/)
+    end
+
+    it "wraps a read timeout as a GhostClient::Error" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_raise(Net::ReadTimeout)
+
+      expect { client.post_exists?("test-episode") }
+        .to raise_error(GhostClient::Error, /Net::ReadTimeout/)
+    end
+
+    it "wraps an SSL error as a GhostClient::Error" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_raise(OpenSSL::SSL::SSLError)
+
+      expect { client.post_exists?("test-episode") }
+        .to raise_error(GhostClient::Error, /OpenSSL::SSL::SSLError/)
+    end
+
+    it "does not wrap programming errors — they must propagate loudly, not become a per-episode failure" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_raise(NoMethodError.new("undefined method `foo' for nil"))
+
+      expect { client.post_exists?("test-episode") }.to raise_error(NoMethodError)
+    end
+
+    it "sets explicit open and read timeouts, so a hung socket can't stall on the 60s default" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_return(status: 404, body: "{}")
+
+      expect(Net::HTTP).to receive(:start)
+        .with(anything, anything, hash_including(open_timeout: (be <= 60), read_timeout: (be <= 60)))
+        .and_call_original
+
+      client.post_exists?("test-episode")
+    end
+  end
+
+  describe "retrying transient upstream errors" do
+    it "retries after a 502 and succeeds, treating a Ghost Pro edge wobble like a 429" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 502, body: "", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
+    end
+
+    it "retries after a 503 and succeeds" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 503, body: "", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
+    end
+
+    it "retries after a 504 and succeeds" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 504, body: "", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
+    end
   end
 end

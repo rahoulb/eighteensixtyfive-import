@@ -50,4 +50,38 @@ RSpec.describe SlugBuilder do
     expect(slug.length).to be <= 180
     expect(slug).not_to end_with("-")
   end
+
+  it "disambiguates further when colliding episodes also share a year" do
+    a = Episode.new(guid: "guid-a", title: "Rivals Collide", published_at: Time.utc(2023, 5, 1))
+    b = Episode.new(guid: "guid-b", title: "Rivals Collide", published_at: Time.utc(2023, 9, 1))
+    same_year_builder = SlugBuilder.new([a, b])
+
+    slugs = [same_year_builder.slug_for(a), same_year_builder.slug_for(b)]
+    expect(slugs.uniq.size).to eq(2)
+    expect(slugs).to all(start_with("2023-rivals-collide"))
+  end
+
+  it "produces identical slugs across separate builder instances, including a same-year collision" do
+    a = Episode.new(guid: "guid-a", title: "Rivals Collide", published_at: Time.utc(2023, 5, 1))
+    b = Episode.new(guid: "guid-b", title: "Rivals Collide", published_at: Time.utc(2023, 9, 1))
+    set = [a, b]
+
+    slugs_one = set.map { |e| SlugBuilder.new(set).slug_for(e) }
+    slugs_two = set.map { |e| SlugBuilder.new(set).slug_for(e) }
+    expect(slugs_one).to eq(slugs_two)
+  end
+
+  it "falls back to a non-empty slug for a non-ASCII-only title" do
+    episode = Episode.new(guid: "guid-non-ascii", title: "日本語", published_at: Time.utc(2026, 1, 1))
+    slug = SlugBuilder.new([episode]).slug_for(episode)
+    expect(slug).not_to be_empty
+    expect(slug).not_to end_with("-")
+  end
+
+  it "falls back to a non-empty slug for a punctuation-only title" do
+    episode = Episode.new(guid: "guid-punctuation", title: "!!!", published_at: Time.utc(2026, 1, 1))
+    slug = SlugBuilder.new([episode]).slug_for(episode)
+    expect(slug).not_to be_empty
+    expect(slug).not_to end_with("-")
+  end
 end

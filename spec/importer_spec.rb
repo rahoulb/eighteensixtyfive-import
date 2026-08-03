@@ -128,6 +128,21 @@ RSpec.describe Importer do
       expect(result.failed.first.first).to eq(first_slug)
       expect(result.failed.first.last).to match(/ECONNRESET/)
     end
+
+    it "survives find_by_tag hitting Ghost Pro's edge rate limit (459) instead of raising out of publish_all" do
+      call_count = 0
+      stub_request(:get, %r{#{admin_url}/ghost/api/admin/posts/\?})
+        .to_return do |_request|
+          call_count += 1
+          if call_count == 1
+            {status: 459, body: "", headers: {"Retry-After" => "0"}}
+          else
+            {status: 200, body: '{"posts":[],"meta":{"pagination":{"pages":1}}}'}
+          end
+        end
+
+      expect { importer.publish_all }.not_to raise_error
+    end
   end
 
   describe "#publish_all" do

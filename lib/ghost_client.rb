@@ -15,7 +15,12 @@ class GhostClient
 
   API_VERSION = "v5.0"
   TOKEN_TTL = 300
-  MAX_RETRIES = 5
+
+  # Raised from 5 to give a rate-limited request (see RATE_LIMIT_STATUSES)
+  # a realistic chance to outlast an edge rate-limit window rather than
+  # exhausting retries and being recorded as a failure. See
+  # RATE_LIMIT_BACKOFF_* below for how long that can take in the worst case.
+  MAX_RETRIES = 6
 
   # Ghost Admin API calls are small JSON round-trips, not uploads — a live
   # request completes in well under a second. 10s/30s catches a genuinely
@@ -24,10 +29,45 @@ class GhostClient
   OPEN_TIMEOUT_SECONDS = 10
   READ_TIMEOUT_SECONDS = 30
 
-  # Statuses worth a backoff-and-retry rather than an immediate failure:
-  # 429 is Ghost's own rate limit; 502/503/504 are edge/upstream wobbles
-  # that are typically transient under load, not real errors.
-  RETRYABLE_STATUSES = [429, 502, 503, 504].freeze
+  # Statuses that mean "you are going too fast", not "something glitched".
+  # 429 is Ghost's own documented rate limit. 459 is undocumented: it's what
+  # Ghost Pro's Fastly edge returns when its own rate limiter trips —
+  # confirmed live (empty body, no Retry-After, "ghost-fastly: true" header)
+  # after a run that failed 394/539 imports with exactly this status because
+  # 459 wasn't retried at all. These get RATE_LIMIT_BACKOFF_* below, not the
+  # short TRANSIENT_BACKOFF_BASE_SECONDS backoff.
+  RATE_LIMIT_STATUSES = [429, 459].freeze
+
+  # 502/503/504 are edge/upstream wobbles — typically transient under load,
+  # not real errors, and gone again within seconds.
+  TRANSIENT_STATUSES = [502, 503, 504].freeze
+
+  RETRYABLE_STATUSES = (RATE_LIMIT_STATUSES + TRANSIENT_STATUSES).freeze
+
+  # Backoff for a rate-limit status with no Retry-After header. Ghost Pro's
+  # Fastly edge sends neither, so this has to be a guess long enough to
+  # outlast an edge rate-limit window on its own: 30s, 60s, 120s, capped at
+  # 180s so MAX_RETRIES attempts stay bounded (worst case ~12.5 minutes of
+  # total sleep across one request) rather than growing unboundedly.
+  RATE_LIMIT_BACKOFF_BASE_SECONDS = 30.0
+  RATE_LIMIT_BACKOFF_MULTIPLIER = 2
+  RATE_LIMIT_BACKOFF_MAX_SECONDS = 180.0
+
+  # Backoff for a transient 502/503/504 with no Retry-After: 0.2s, 0.4s,
+  # 0.8s... — unchanged from the original tuning, these clear in seconds.
+  TRANSIENT_BACKOFF_BASE_SECONDS = 0.2
+
+  # Minimum gap enforced between the *start* of consecutive HTTP requests
+  # (see #pace!) — independent of, and in addition to, any retry backoff
+  # above. There is no pacing before the very first request a client makes.
+  #
+  # 0.4s keeps a 1,078-request run (539 episodes x ~2 requests each) to
+  # about 1,078 x 0.4s = 431s = ~7.2 minutes — comfortably "single digits"
+  # for a one-off import — while running at roughly a third of the rate
+  # that tripped Ghost Pro's edge limiter after ~300 unpaced requests (each
+  # unpaced request costs a fresh TLS handshake plus round-trip, typically
+  # well under 150ms against Ghost Pro, i.e. several requests/second).
+  DEFAULT_REQUEST_DELAY_SECONDS = 0.4
 
   # Raw exceptions Net::HTTP can raise for a transient network condition.
   # Deliberately narrow: anything not in this list (NoMethodError and
@@ -126,10 +166,18 @@ class GhostClient
     raise Error, "network error calling Ghost (#{e.class}): #{e.message}"
   end
 
-  # Honours Retry-After when Ghost sends one, otherwise backs off 0.2s, 0.4s…
+  # Honours Retry-After when Ghost sends one. Otherwise a rate-limit status
+  # (429/459) gets the long RATE_LIMIT_BACKOFF_* escalation; a transient
+  # 502/503/504 gets the short TRANSIENT_BACKOFF_BASE_SECONDS escalation.
   def backoff_seconds(response, attempt)
     retry_after = response["Retry-After"]
-    retry_after ? retry_after.to_f : 0.2 * (2**attempt)
+    return retry_after.to_f if retry_after
+
+    if RATE_LIMIT_STATUSES.include?(response.code.to_i)
+      [RATE_LIMIT_BACKOFF_BASE_SECONDS * (RATE_LIMIT_BACKOFF_MULTIPLIER**attempt), RATE_LIMIT_BACKOFF_MAX_SECONDS].min
+    else
+      TRANSIENT_BACKOFF_BASE_SECONDS * (2**attempt)
+    end
   end
 
   def parse(response)

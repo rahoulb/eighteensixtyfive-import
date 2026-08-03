@@ -218,4 +218,70 @@ RSpec.describe GhostClient do
       expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
     end
   end
+
+  # Ghost Pro's Fastly edge returns 459 (undocumented, empty body, no
+  # Retry-After) when its own rate limiter trips — confirmed live against
+  # eighteensixtyfive.ghost.io after a run that failed 394/539 imports with
+  # exactly this status. It means "you are going too fast", not "something
+  # glitched", so it needs a much longer backoff than a transient 502/503/504.
+  describe "rate limiting (459 from Ghost Pro's edge)" do
+    it "retries after a 459 and succeeds" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 459, body: "", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
+    end
+
+    it "honours Retry-After on a 459, exactly as it does for other retryable statuses" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 459, body: "", headers: {"Retry-After" => "5"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      delays = []
+      allow(client).to receive(:sleep) { |seconds| delays << seconds }
+
+      client.create_post(ghost_post, status: "draft")
+
+      expect(delays).to eq([5.0])
+    end
+
+    it "backs off starting at RATE_LIMIT_BACKOFF_BASE_SECONDS when a 459 carries no Retry-After" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 459, body: ""},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      delays = []
+      allow(client).to receive(:sleep) { |seconds| delays << seconds }
+
+      client.create_post(ghost_post, status: "draft")
+
+      expect(delays).to eq([GhostClient::RATE_LIMIT_BACKOFF_BASE_SECONDS])
+    end
+
+    it "backs off far less for a transient 502 with no Retry-After, so a rate limit is not treated like a wobble" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 502, body: ""},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      delays = []
+      allow(client).to receive(:sleep) { |seconds| delays << seconds }
+
+      client.create_post(ghost_post, status: "draft")
+
+      expect(delays).to eq([GhostClient::TRANSIENT_BACKOFF_BASE_SECONDS])
+      expect(delays.first).to be < GhostClient::RATE_LIMIT_BACKOFF_BASE_SECONDS
+    end
+
+    it "survives several consecutive 459s within the raised retry ceiling" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 459, body: "", headers: {"Retry-After" => "0"}},
+          {status: 459, body: "", headers: {"Retry-After" => "0"}},
+          {status: 459, body: "", headers: {"Retry-After" => "0"}},
+          {status: 459, body: "", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
+    end
+  end
 end

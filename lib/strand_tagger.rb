@@ -8,9 +8,12 @@ module StrandTagger
     "Forest Ramble" => /forest ramble/i,
     "Friday Five" => /friday\s*(five|5)\b/i,
     "Yatesy's Espresso Bar" => /yatesy'?s espresso bar/i,
-    "Football Terrorists" => /football terrorists/i,
+    # "Festive Terrorists" is the Christmas edition of the same strand, not a
+    # separate one — deliberately folded into this tag rather than split out.
+    "Football Terrorists" => /football terrorists|festive terrorists/i,
     "Group of Death" => /group of death/i,
-    "Podcast Special" => /podcast special/i,
+    # "Transfer Window Special" is a Podcast Special, not a separate strand.
+    "Podcast Special" => /podcast special|transfer window special/i,
     "Season Review" => /season review/i,
     "1865 Meets" => /1865 meets/i
   }.freeze

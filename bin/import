@@ -19,6 +19,12 @@ OptionParser.new do |opts|
   opts.on("--feed PATH", "Feed file (default data/feed.xml)") { |v| options[:feed] = v }
 end.parse!
 
+VALID_STATUSES = %w[draft published].freeze
+unless VALID_STATUSES.include?(options[:status])
+  abort "--status must be 'draft' or 'published' (got #{options[:status].inspect}) — a bad value here would " \
+    "422 every episode against the live site"
+end
+
 episodes = FeedParser.new(options[:feed]).episodes
 transformer = EpisodeTransformer.new(SlugBuilder.new(episodes))
 

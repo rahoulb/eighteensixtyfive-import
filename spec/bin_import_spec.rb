@@ -1,0 +1,30 @@
+require "spec_helper"
+require "open3"
+
+# Exercises the real bin/import CLI as a subprocess. Only the option-parsing
+# behaviour that must fail fast, before any Ghost credentials are needed or
+# any network call is made — so this stays fast and needs no stubbing.
+RSpec.describe "bin/import --status validation" do
+  let(:root) { File.expand_path("..", __dir__) }
+
+  it "aborts with a clear message and non-zero exit for an unrecognised --status" do
+    stdout, stderr, status = Open3.capture3(
+      "bundle", "exec", "ruby", "bin/import",
+      "--status", "wibble", "--dry-run", "--limit", "1",
+      chdir: root
+    )
+
+    expect(status).not_to be_success
+    expect(stdout + stderr).to match(/--status/).and match(/draft/).and match(/published/)
+  end
+
+  it "still runs --dry-run for an explicit --status published" do
+    _stdout, stderr, status = Open3.capture3(
+      "bundle", "exec", "ruby", "bin/import",
+      "--status", "published", "--dry-run", "--limit", "1",
+      chdir: root
+    )
+
+    expect(status).to be_success, stderr
+  end
+end

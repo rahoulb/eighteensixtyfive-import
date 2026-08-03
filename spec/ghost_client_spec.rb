@@ -1,0 +1,143 @@
+require "spec_helper"
+
+RSpec.describe GhostClient do
+  let(:admin_url) { "https://example.ghost.io" }
+  let(:key) { "6413bfa26a4a1a00013d1c1c:9f3ba2ae1c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f" }
+  subject(:client) { described_class.new(admin_url: admin_url, key: key) }
+
+  let(:ghost_post) do
+    GhostPost.new(
+      title: "Test Episode",
+      slug: "test-episode",
+      html: "<p>notes</p>",
+      published_at: Time.utc(2024, 3, 1, 9, 0, 0),
+      custom_excerpt: "A summary",
+      tag_names: ["2024", "Match Report", "#podcast"]
+    )
+  end
+
+  describe "#post_exists?" do
+    it "is false when Ghost returns 404" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_return(status: 404, body: '{"errors":[]}')
+
+      expect(client.post_exists?("test-episode")).to be(false)
+    end
+
+    it "is true when Ghost returns the post" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_return(status: 200, body: '{"posts":[{"id":"abc"}]}')
+
+      expect(client.post_exists?("test-episode")).to be(true)
+    end
+  end
+
+  describe "authentication" do
+    it "sends a Ghost JWT and the API version header" do
+      stub = stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .with(headers: {"Accept-Version" => "v5.0"})
+        .to_return(status: 404, body: "{}")
+
+      client.post_exists?("test-episode")
+
+      expect(stub).to have_been_requested
+    end
+
+    it "signs the token with the hex-decoded secret and the key id as kid" do
+      sent = nil
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .with { |req|
+        sent = req.headers["Authorization"]
+        true
+      }
+        .to_return(status: 404, body: "{}")
+
+      client.post_exists?("test-episode")
+
+      id, secret = key.split(":")
+      payload, header = JWT.decode(sent.sub("Ghost ", ""), [secret].pack("H*"), true, algorithm: "HS256")
+
+      expect(header["kid"]).to eq(id)
+      expect(payload["aud"]).to eq("/admin/")
+      expect(payload["exp"] - payload["iat"]).to eq(300)
+    end
+  end
+
+  describe "#create_post" do
+    it "posts to the source=html endpoint with the mapped payload" do
+      stub = stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .with { |req|
+          body = JSON.parse(req.body)["posts"].first
+          body["title"] == "Test Episode" &&
+            body["slug"] == "test-episode" &&
+            body["html"] == "<p>notes</p>" &&
+            body["status"] == "draft" &&
+            body["published_at"] == "2024-03-01T09:00:00Z" &&
+            body["custom_excerpt"] == "A summary" &&
+            body["tags"] == [{"name" => "2024"}, {"name" => "Match Report"}, {"name" => "#podcast"}]
+        }
+        .to_return(status: 201, body: '{"posts":[{"id":"abc","updated_at":"2024-03-01T09:00:00.000Z"}]}')
+
+      result = client.create_post(ghost_post, status: "draft")
+
+      expect(stub).to have_been_requested
+      expect(result["id"]).to eq("abc")
+    end
+
+    it "raises with the Ghost error message on failure" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return(status: 422, body: '{"errors":[{"message":"Validation error","context":"slug"}]}')
+
+      expect { client.create_post(ghost_post, status: "draft") }
+        .to raise_error(GhostClient::Error, /Validation error/)
+    end
+
+    it "retries after a 429 and succeeds" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 429, body: "{}", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
+    end
+  end
+
+  describe "#publish" do
+    it "sets status and the real published_at, sending updated_at for collision detection" do
+      stub = stub_request(:put, "#{admin_url}/ghost/api/admin/posts/abc/")
+        .with { |req|
+          body = JSON.parse(req.body)["posts"].first
+          body["status"] == "published" &&
+            body["published_at"] == "2024-03-01T09:00:00Z" &&
+            body["updated_at"] == "2024-03-02T10:00:00Z"
+        }
+        .to_return(status: 200, body: '{"posts":[{"id":"abc"}]}')
+
+      client.publish(id: "abc", updated_at: "2024-03-02T10:00:00Z", published_at: Time.utc(2024, 3, 1, 9, 0, 0))
+
+      expect(stub).to have_been_requested
+    end
+
+    it "never passes a newsletter parameter, so members are not emailed" do
+      stub = stub_request(:put, "#{admin_url}/ghost/api/admin/posts/abc/")
+        .to_return(status: 200, body: '{"posts":[{"id":"abc"}]}')
+
+      client.publish(id: "abc", updated_at: "x", published_at: Time.utc(2024, 3, 1))
+
+      expect(stub).to have_been_requested
+      expect(a_request(:put, /newsletter/)).not_to have_been_made
+    end
+  end
+
+  describe "#find_by_tag" do
+    it "pages through all results" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/")
+        .with(query: hash_including({"filter" => "tag:hash-podcast", "page" => "1"}))
+        .to_return(status: 200, body: '{"posts":[{"id":"a"}],"meta":{"pagination":{"pages":2}}}')
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/")
+        .with(query: hash_including({"filter" => "tag:hash-podcast", "page" => "2"}))
+        .to_return(status: 200, body: '{"posts":[{"id":"b"}],"meta":{"pagination":{"pages":2}}}')
+
+      expect(client.find_by_tag("hash-podcast").map { |p| p["id"] }).to eq(%w[a b])
+    end
+  end
+end

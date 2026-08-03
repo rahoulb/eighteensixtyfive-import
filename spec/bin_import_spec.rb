@@ -28,3 +28,28 @@ RSpec.describe "bin/import --status validation" do
     expect(status).to be_success, stderr
   end
 end
+
+RSpec.describe "bin/import --delay" do
+  let(:root) { File.expand_path("..", __dir__) }
+
+  it "accepts a float --delay and still runs --dry-run, contacting Ghost for nothing" do
+    _stdout, stderr, status = Open3.capture3(
+      "bundle", "exec", "ruby", "bin/import",
+      "--delay", "0.1", "--dry-run", "--limit", "1",
+      chdir: root
+    )
+
+    expect(status).to be_success, stderr
+  end
+
+  it "aborts with a clear message and non-zero exit for a non-numeric --delay" do
+    stdout, stderr, status = Open3.capture3(
+      "bundle", "exec", "ruby", "bin/import",
+      "--delay", "soon", "--dry-run", "--limit", "1",
+      chdir: root
+    )
+
+    expect(status).not_to be_success
+    expect(stdout + stderr).to match(/delay/i)
+  end
+end

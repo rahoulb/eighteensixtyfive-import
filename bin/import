@@ -7,7 +7,7 @@ root = File.expand_path("..", __dir__)
 Dir[File.join(root, "lib", "*.rb")].sort.each { |f| require f }
 
 options = {limit: nil, status: "draft", dry_run: false, publish: false, check: false,
-  feed: File.join(root, "data", "feed.xml")}
+  feed: File.join(root, "data", "feed.xml"), delay: GhostClient::DEFAULT_REQUEST_DELAY_SECONDS}
 
 OptionParser.new do |opts|
   opts.banner = "Usage: bin/import [options]"
@@ -17,6 +17,8 @@ OptionParser.new do |opts|
   opts.on("--publish", "Publish imported drafts using their original dates") { options[:publish] = true }
   opts.on("--check", "Make one authenticated request to prove credentials work, then exit") { options[:check] = true }
   opts.on("--feed PATH", "Feed file (default data/feed.xml)") { |v| options[:feed] = v }
+  opts.on("--delay SECONDS", Float,
+    "Pause between Ghost requests, seconds (default #{GhostClient::DEFAULT_REQUEST_DELAY_SECONDS})") { |v| options[:delay] = v }
 end.parse!
 
 VALID_STATUSES = %w[draft published].freeze
@@ -50,7 +52,7 @@ end
 key = ENV["GHOST_ADMIN_KEY"] or abort "GHOST_ADMIN_KEY not set — copy .env.example to .env"
 url = ENV["GHOST_ADMIN_URL"] or abort "GHOST_ADMIN_URL not set — copy .env.example to .env"
 
-client = GhostClient.new(admin_url: url, key: key)
+client = GhostClient.new(admin_url: url, key: key, delay: options[:delay])
 
 # A real authenticated round-trip. A slug lookup that 404s still proves the
 # token was accepted — a rejected token gives 401 and raises instead.

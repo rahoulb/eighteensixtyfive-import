@@ -34,4 +34,32 @@ module FeatureImages
   def self.for_slug(slug, catalogue: CATALOGUE)
     catalogue[Zlib.crc32(slug) % catalogue.size]
   end
+
+  # Artwork Baz set by hand before the backfill ran. Those posts already have
+  # an image so the backfill leaves them alone, but they went up with no alt
+  # text — hence a separate pass that describes the image rather than choosing
+  # one.
+  HAND_PICKED = {
+    "group-of-death-title" => "1865: Group of Death",
+    "magic" => "We all agree, Nottingham Forest are magic"
+  }.freeze
+
+  # Filename stem -> description, for every image we have words for.
+  #
+  # Matched on the stem rather than the whole filename because Ghost
+  # uniquifies uploads by appending a counter: "trent-end-4.jpeg" and
+  # "trent-end.jpg" are the same photograph, uploaded twice.
+  DESCRIPTIONS = CATALOGUE.to_h { |image| [File.basename(image.filename, ".*"), image.description] }
+    .merge(HAND_PICKED)
+    .freeze
+
+  # The description for an already-uploaded image, or nil if we have none.
+  # Longest stem first, so "group-of-death-title" is tried before a shorter
+  # stem that happens to prefix it.
+  def self.describe(url)
+    name = File.basename(url.to_s)
+    stem = DESCRIPTIONS.keys.sort_by { |k| -k.length }
+      .find { |k| name == k || name.start_with?("#{k}.", "#{k}-") }
+    DESCRIPTIONS[stem]
+  end
 end

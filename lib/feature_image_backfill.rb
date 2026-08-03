@@ -58,6 +58,43 @@ class FeatureImageBackfill
     Importer::Result.new(succeeded: succeeded, skipped: skipped, failed: failed)
   end
 
+  # Fills in alt text on posts that have an image but no description of it —
+  # the artwork Baz picked by hand, which #run deliberately skips. Sets alt
+  # text only: these posts were curated, and a visible caption is a change to
+  # how they look, not an accessibility fix.
+  #
+  # An image we have no words for is reported, never guessed at.
+  def backfill_alt_text(limit: nil)
+    succeeded = 0
+    skipped = 0
+    failed = []
+
+    posts = @client.find_by_tag(INTERNAL_TAG_SLUG)
+    needing = posts.select { |post| post["feature_image"] && post["feature_image_alt"].to_s.strip.empty? }
+    skipped += posts.size - needing.size
+    needing = needing.first(limit) if limit
+
+    needing.each do |post|
+      description = FeatureImages.describe(post["feature_image"])
+
+      if description.nil?
+        skipped += 1
+        log "SKIP   #{post["slug"]}: no description for #{File.basename(post["feature_image"])}"
+        next
+      end
+
+      @client.update_post(id: post["id"], updated_at: post["updated_at"],
+        fields: {feature_image_alt: description})
+      succeeded += 1
+      log "alt    #{post["slug"]} -> #{description.inspect}"
+    rescue GhostClient::Error => e
+      failed << [post["slug"], e.message]
+      log "FAIL   #{post["slug"]}: #{e.message}"
+    end
+
+    Importer::Result.new(succeeded: succeeded, skipped: skipped, failed: failed)
+  end
+
   # Reports what #run would set, as [slug, filename] pairs. Reads from Ghost —
   # the assignment depends on which posts already have an image — but uploads
   # nothing and writes nothing.

@@ -6,12 +6,13 @@ require "bundler/setup"
 root = File.expand_path("..", __dir__)
 Dir[File.join(root, "lib", "*.rb")].sort.each { |f| require f }
 
-options = {limit: nil, dry_run: false, delay: GhostClient::DEFAULT_REQUEST_DELAY_SECONDS}
+options = {limit: nil, dry_run: false, alt_only: false, delay: GhostClient::DEFAULT_REQUEST_DELAY_SECONDS}
 
 OptionParser.new do |opts|
   opts.banner = "Usage: bin/backfill-images [options]"
   opts.on("--limit N", Integer, "Only update the first N posts that need an image") { |v| options[:limit] = v }
   opts.on("--dry-run", "Print the image each post would get; upload and write nothing") { options[:dry_run] = true }
+  opts.on("--alt-only", "Add alt text to posts that already have an image; set no images") { options[:alt_only] = true }
   opts.on("--delay SECONDS", Float,
     "Pause between Ghost requests, seconds (default #{GhostClient::DEFAULT_REQUEST_DELAY_SECONDS})") { |v| options[:delay] = v }
 end.parse!
@@ -42,6 +43,12 @@ abort "missing image files: #{missing.map(&:filename).join(", ")}" if missing.an
 
 client = GhostClient.new(admin_url: url, key: key, delay: options[:delay])
 backfill = FeatureImageBackfill.new(client: client, cache_path: File.join(root, "tmp", "uploaded-images.json"))
+
+if options[:alt_only]
+  result = backfill.backfill_alt_text(limit: options[:limit])
+  puts result.summary
+  exit(result.failed.empty? ? 0 : 1)
+end
 
 if options[:dry_run]
   plan = backfill.plan(limit: options[:limit])

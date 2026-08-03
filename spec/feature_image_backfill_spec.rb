@@ -80,6 +80,75 @@ RSpec.describe FeatureImageBackfill do
     end
   end
 
+  describe "#backfill_alt_text" do
+    def described_post(slug, image, alt: nil)
+      post(slug, feature_image: image).merge("feature_image_alt" => alt)
+    end
+
+    it "sets alt text on a post that has an image but no description of it" do
+      allow(client).to receive(:find_by_tag)
+        .and_return([described_post("gd-1", "https://cdn/group-of-death-title---320-9.gif")])
+
+      expect(client).to receive(:update_post).with(
+        id: "id-gd-1",
+        updated_at: "2026-08-03T12:00:00.000Z",
+        fields: {feature_image_alt: "1865: Group of Death"}
+      )
+
+      expect(backfill.backfill_alt_text.succeeded).to eq(1)
+    end
+
+    it "sets no caption — these posts were curated, and a caption is visible" do
+      allow(client).to receive(:find_by_tag).and_return([described_post("m", "https://cdn/magic-1.jpeg")])
+
+      expect(client).to receive(:update_post) { |**args| expect(args[:fields].keys).to eq([:feature_image_alt]) }
+
+      backfill.backfill_alt_text
+    end
+
+    it "leaves a post that already has alt text alone" do
+      allow(client).to receive(:find_by_tag)
+        .and_return([described_post("done", "https://cdn/magic-1.jpeg", alt: "Already described")])
+
+      expect(client).not_to receive(:update_post)
+
+      expect(backfill.backfill_alt_text.skipped).to eq(1)
+    end
+
+    it "reports an image it has no words for instead of guessing" do
+      allow(client).to receive(:find_by_tag).and_return([described_post("mystery", "https://cdn/unknown.png")])
+
+      expect(client).not_to receive(:update_post)
+
+      result = backfill.backfill_alt_text
+      expect(result.succeeded).to eq(0)
+      expect(result.skipped).to eq(1)
+    end
+
+    it "ignores posts with no feature image at all — that is #run's job" do
+      allow(client).to receive(:find_by_tag).and_return([post("no-image")])
+
+      expect(client).not_to receive(:update_post)
+
+      expect(backfill.backfill_alt_text.skipped).to eq(1)
+    end
+
+    it "records a failure and carries on" do
+      allow(client).to receive(:find_by_tag).and_return([
+        described_post("bad", "https://cdn/magic-1.jpeg"),
+        described_post("good", "https://cdn/magic-1.jpeg")
+      ])
+      allow(client).to receive(:update_post).with(hash_including(id: "id-bad"))
+        .and_raise(GhostClient::Error, "Ghost 409: conflict")
+      allow(client).to receive(:update_post).with(hash_including(id: "id-good"))
+
+      result = backfill.backfill_alt_text
+
+      expect(result.succeeded).to eq(1)
+      expect(result.failed).to eq([["bad", "Ghost 409: conflict"]])
+    end
+  end
+
   describe "uploading" do
     let(:catalogue) do
       [FeatureImage.new("europa.jpg", "The view from the Trent End"),

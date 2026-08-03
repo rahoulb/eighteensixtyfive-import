@@ -26,6 +26,36 @@ RSpec.describe FeatureImages do
     end
   end
 
+  describe ".describe" do
+    it "describes an image from the catalogue by its filename" do
+      expect(described_class.describe("https://cdn/content/images/2026/08/mist.jpg"))
+        .to eq("The Mist rolling in from the Trent")
+    end
+
+    # Ghost appends a counter when a filename is already taken, so the same
+    # photograph uploaded twice is "trent-end.jpg" and "trent-end-4.jpeg".
+    it "sees through Ghost's uniquifying suffix and a different extension" do
+      expect(described_class.describe("https://cdn/content/images/2026/08/trent-end-4.jpeg"))
+        .to eq("The Trent End")
+    end
+
+    it "describes the hand-picked artwork" do
+      expect(described_class.describe("https://cdn/group-of-death-title---320-9.gif"))
+        .to eq("1865: Group of Death")
+      expect(described_class.describe("https://cdn/magic-1.jpeg"))
+        .to eq("We all agree, Nottingham Forest are magic")
+    end
+
+    it "does not match a stem that merely prefixes a different filename" do
+      expect(described_class.describe("https://cdn/mistaken-identity.jpg")).to be_nil
+    end
+
+    it "is nil for an image we have no words for, rather than guessing" do
+      expect(described_class.describe("https://cdn/some-other-photo.jpg")).to be_nil
+      expect(described_class.describe(nil)).to be_nil
+    end
+  end
+
   describe "the catalogue" do
     it "gives every image a non-empty description for use as alt text and caption" do
       described_class::CATALOGUE.each do |image|

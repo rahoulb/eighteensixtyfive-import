@@ -92,6 +92,44 @@ RSpec.describe Importer do
     expect(result.failed.first.last).to include("boom")
   end
 
+  it "does not swallow a programming error as an episode failure — it must propagate, not disappear into the summary" do
+    allow(client).to receive(:post_exists?).and_return(false)
+    allow(client).to receive(:create_post).and_raise(NoMethodError, "undefined method `foo' for nil")
+
+    expect { importer.import(limit: 2, status: "draft") }.to raise_error(NoMethodError)
+  end
+
+  describe "network resilience (end-to-end through a real GhostClient)" do
+    let(:admin_url) { "https://example.ghost.io" }
+    let(:key) { "6413bfa26a4a1a00013d1c1c:9f3ba2ae1c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f" }
+    let(:real_client) { GhostClient.new(admin_url: admin_url, key: key) }
+    subject(:importer) { described_class.new(client: real_client, episodes: episodes, transformer: transformer) }
+
+    it "records a transient network error on one episode as a failure and continues to the next" do
+      stub_request(:get, %r{#{admin_url}/ghost/api/admin/posts/slug/})
+        .to_return(status: 404, body: "{}")
+
+      call_count = 0
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return do |request|
+          call_count += 1
+          raise Errno::ECONNRESET if call_count == 1
+
+          slug = JSON.parse(request.body)["posts"].first["slug"]
+          {status: 201, body: JSON.generate({posts: [{id: "x", slug: slug}]})}
+        end
+
+      result = importer.import(limit: 2, status: "draft")
+
+      first_slug = transformer.call(episodes.first).slug
+
+      expect(result.succeeded).to eq(1)
+      expect(result.failed.size).to eq(1)
+      expect(result.failed.first.first).to eq(first_slug)
+      expect(result.failed.first.last).to match(/ECONNRESET/)
+    end
+  end
+
   describe "#publish_all" do
     it "publishes each imported post with its own original date" do
       allow(client).to receive(:find_by_tag).with("hash-podcast").and_return([

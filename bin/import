@@ -56,6 +56,6 @@ end
 
 importer = Importer.new(client: client, episodes: episodes, transformer: transformer)
 
-result = options[:publish] ? importer.publish_all : importer.import(limit: options[:limit], status: options[:status])
+result = options[:publish] ? importer.publish_all(limit: options[:limit]) : importer.import(limit: options[:limit], status: options[:status])
 puts result.summary
 exit(result.failed.empty? ? 0 : 1)

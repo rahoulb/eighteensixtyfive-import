@@ -31,7 +31,19 @@ class Importer
         next
       end
 
-      @client.create_post(post, status: status)
+      created = @client.create_post(post, status: status)
+
+      # Ghost uniquifies slugs across posts *and* pages. post_exists? only
+      # checks posts, so a collision with a page slug 404s the existence
+      # check, Ghost silently stores this under e.g. "-2", and a re-run
+      # would keep creating duplicates while every run reports success.
+      # Catch that here rather than trusting a 200 response blindly.
+      if created["slug"] != post.slug
+        failed << [post.slug, "Ghost stored this under slug #{created["slug"].inspect} instead of #{post.slug.inspect} — probable collision with an existing post or page slug"]
+        log "FAIL   #{post.slug}: created as #{created["slug"]}"
+        next
+      end
+
       succeeded += 1
       log "create #{post.slug}"
     rescue GhostClient::Error => e
@@ -45,8 +57,8 @@ class Importer
   # Publishes imported drafts with their real dates. Ghost nulls published_at
   # on drafts, so bulk-publishing in Ghost Admin would stamp every episode
   # with today — this replays each episode's actual publication date instead.
-  def publish_all
-    by_slug = posts.to_h { |post| [post.slug, post] }
+  def publish_all(limit: nil)
+    by_slug = selected(limit).to_h { |post| [post.slug, post] }
     succeeded = 0
     skipped = 0
     failed = []

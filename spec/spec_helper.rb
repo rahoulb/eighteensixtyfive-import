@@ -1,4 +1,5 @@
 require "webmock/rspec"
+require "fileutils"
 
 Dir[File.expand_path("../lib/*.rb", __dir__)].sort.each { |f| require f }
 

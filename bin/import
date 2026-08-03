@@ -1,0 +1,61 @@
+#!/usr/bin/env ruby
+
+require "optparse"
+require "bundler/setup"
+
+root = File.expand_path("..", __dir__)
+Dir[File.join(root, "lib", "*.rb")].sort.each { |f| require f }
+
+options = {limit: nil, status: "draft", dry_run: false, publish: false, check: false,
+  feed: File.join(root, "data", "feed.xml")}
+
+OptionParser.new do |opts|
+  opts.banner = "Usage: bin/import [options]"
+  opts.on("--limit N", Integer, "Import only the N newest episodes") { |v| options[:limit] = v }
+  opts.on("--status STATUS", "draft (default) or published") { |v| options[:status] = v }
+  opts.on("--dry-run", "Write generated HTML to tmp/dry-run, contact Ghost for nothing") { options[:dry_run] = true }
+  opts.on("--publish", "Publish imported drafts using their original dates") { options[:publish] = true }
+  opts.on("--check", "Make one authenticated request to prove credentials work, then exit") { options[:check] = true }
+  opts.on("--feed PATH", "Feed file (default data/feed.xml)") { |v| options[:feed] = v }
+end.parse!
+
+episodes = FeedParser.new(options[:feed]).episodes
+transformer = EpisodeTransformer.new(SlugBuilder.new(episodes))
+
+if options[:dry_run]
+  result = Importer.new(client: nil, episodes: episodes, transformer: transformer)
+    .dry_run(limit: options[:limit])
+  puts result.summary
+  puts "HTML written to tmp/dry-run/"
+  exit
+end
+
+# Loaded only when we actually need to talk to Ghost, so --dry-run needs no secrets.
+env = File.join(root, ".env")
+if File.exist?(env)
+  File.readlines(env).each do |line|
+    next if line.strip.empty? || line.start_with?("#")
+
+    key, value = line.strip.split("=", 2)
+    ENV[key] ||= value
+  end
+end
+
+key = ENV["GHOST_ADMIN_KEY"] or abort "GHOST_ADMIN_KEY not set — copy .env.example to .env"
+url = ENV["GHOST_ADMIN_URL"] or abort "GHOST_ADMIN_URL not set — copy .env.example to .env"
+
+client = GhostClient.new(admin_url: url, key: key)
+
+# A real authenticated round-trip. A slug lookup that 404s still proves the
+# token was accepted — a rejected token gives 401 and raises instead.
+if options[:check]
+  client.post_exists?("auth-probe-#{Time.now.to_i}")
+  puts "credentials OK — #{url}"
+  exit
+end
+
+importer = Importer.new(client: client, episodes: episodes, transformer: transformer)
+
+result = options[:publish] ? importer.publish_all : importer.import(limit: options[:limit], status: options[:status])
+puts result.summary
+exit(result.failed.empty? ? 0 : 1)

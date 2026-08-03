@@ -148,7 +148,9 @@ class GhostClient
       response = send_once(verb, path, body)
       return response unless RETRYABLE_STATUSES.include?(response.code.to_i) && attempt < MAX_RETRIES
 
-      sleep(backoff_seconds(response, attempt))
+      wait = backoff_seconds(response, attempt)
+      log_retry(response, attempt, wait)
+      sleep(wait)
     end
   end
 
@@ -190,6 +192,26 @@ class GhostClient
   def pace!
     sleep(@delay) if @paced && @delay.positive?
     @paced = true
+  end
+
+  # Prints one line before each backoff sleep. Without this, a rate-limited
+  # run goes completely silent for however long the backoff runs — up to
+  # RATE_LIMIT_BACKOFF_MAX_SECONDS (180s) per attempt, ~12.5 minutes
+  # cumulative worst case — and Importer only logs once an episode
+  # completes, so nothing else prints while a request is in flight. A
+  # silent multi-minute run reads as hung, not as working.
+  def log_retry(response, attempt, wait)
+    status = response.code.to_i
+    kind = RATE_LIMIT_STATUSES.include?(status) ? "rate limited" : "upstream error"
+    log("#{kind} (#{status}), retrying in #{format_wait(wait)} (attempt #{attempt + 1}/#{MAX_RETRIES})")
+  end
+
+  def format_wait(seconds)
+    "#{"%g" % seconds}s"
+  end
+
+  def log(message)
+    puts message
   end
 
   def parse(response)

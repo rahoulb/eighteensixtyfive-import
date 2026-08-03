@@ -27,6 +27,15 @@ unless VALID_STATUSES.include?(options[:status])
     "422 every episode against the live site"
 end
 
+# 0 is a legitimate, explicit opt-out of pacing. Negative is not — it isn't
+# meaningfully different from 0 but reads like a typo, and silently falls
+# through pace!'s `@delay.positive?` guard to unpaced requests, exactly
+# reproducing the 459 rate-limit incident this option exists to prevent.
+if options[:delay] < 0
+  abort "--delay must be zero or a positive number of seconds (got #{options[:delay]}) — a negative value would " \
+    "silently disable pacing between requests"
+end
+
 episodes = FeedParser.new(options[:feed]).episodes
 transformer = EpisodeTransformer.new(SlugBuilder.new(episodes))
 

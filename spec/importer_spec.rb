@@ -108,6 +108,10 @@ RSpec.describe Importer do
     let(:real_client) { GhostClient.new(admin_url: admin_url, key: key, delay: 0) }
     subject(:importer) { described_class.new(client: real_client, episodes: episodes, transformer: transformer) }
 
+    # Silences the retry-status line GhostClient now prints before a backoff
+    # sleep — not under test here, and would otherwise spray stdout.
+    before { allow(real_client).to receive(:log) }
+
     it "records a transient network error on one episode as a failure and continues to the next" do
       stub_request(:get, %r{#{admin_url}/ghost/api/admin/posts/slug/})
         .to_return(status: 404, body: "{}")

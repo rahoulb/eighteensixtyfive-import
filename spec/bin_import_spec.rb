@@ -52,4 +52,25 @@ RSpec.describe "bin/import --delay" do
     expect(status).not_to be_success
     expect(stdout + stderr).to match(/delay/i)
   end
+
+  it "aborts with a clear message and non-zero exit for a negative --delay, so pacing cannot be silently disabled" do
+    stdout, stderr, status = Open3.capture3(
+      "bundle", "exec", "ruby", "bin/import",
+      "--delay", "-1", "--dry-run", "--limit", "1",
+      chdir: root
+    )
+
+    expect(status).not_to be_success
+    expect(stdout + stderr).to match(/--delay/).and match(/negative/i)
+  end
+
+  it "allows an explicit --delay 0 as an opt-out of pacing" do
+    _stdout, stderr, status = Open3.capture3(
+      "bundle", "exec", "ruby", "bin/import",
+      "--delay", "0", "--dry-run", "--limit", "1",
+      chdir: root
+    )
+
+    expect(status).to be_success, stderr
+  end
 end

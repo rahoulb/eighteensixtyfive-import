@@ -9,6 +9,12 @@ RSpec.describe GhostClient do
   # dedicated coverage of the feature itself.
   subject(:client) { described_class.new(admin_url: admin_url, key: key, delay: 0) }
 
+  # Retries now print a line before each backoff sleep (see "logging while
+  # backing off" below). Silenced by default so the many retry tests above
+  # and below don't spray stdout with lines they aren't testing for —
+  # the dedicated logging tests re-stub this locally to capture messages.
+  before { allow(client).to receive(:log) }
+
   let(:ghost_post) do
     GhostPost.new(
       title: "Test Episode",
@@ -286,6 +292,75 @@ RSpec.describe GhostClient do
           {status: 201, body: '{"posts":[{"id":"abc"}]}'})
 
       expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
+    end
+
+    it "escalates the backoff through the full doubling sequence up to its cap, not just the first step" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return(
+          {status: 459, body: ""},
+          {status: 459, body: ""},
+          {status: 459, body: ""},
+          {status: 459, body: ""},
+          {status: 459, body: ""},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'}
+        )
+
+      delays = []
+      allow(client).to receive(:sleep) { |seconds| delays << seconds }
+
+      client.create_post(ghost_post, status: "draft")
+
+      expect(delays).to eq([30.0, 60.0, 120.0, 180.0, 180.0])
+    end
+  end
+
+  # A rate-limited run can sleep up to RATE_LIMIT_BACKOFF_MAX_SECONDS (180s)
+  # between attempts, and Importer only logs once an episode completes — so
+  # without something printing during the wait, a backing-off run and a
+  # hung one look identical from outside. One line before each sleep fixes
+  # that.
+  describe "logging while backing off" do
+    it "logs the status, wait and attempt number before a rate-limit backoff" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 459, body: "", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      messages = []
+      allow(client).to receive(:log) { |message| messages << message }
+
+      client.create_post(ghost_post, status: "draft")
+
+      expect(messages).to eq(["rate limited (459), retrying in 0s (attempt 1/#{GhostClient::MAX_RETRIES})"])
+    end
+
+    it "labels a transient upstream error differently from a rate limit" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 502, body: "", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      messages = []
+      allow(client).to receive(:log) { |message| messages << message }
+
+      client.create_post(ghost_post, status: "draft")
+
+      expect(messages).to eq(["upstream error (502), retrying in 0s (attempt 1/#{GhostClient::MAX_RETRIES})"])
+    end
+
+    it "counts attempts up across repeated retries" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/posts/?source=html")
+        .to_return({status: 459, body: "", headers: {"Retry-After" => "0"}},
+          {status: 459, body: "", headers: {"Retry-After" => "0"}},
+          {status: 201, body: '{"posts":[{"id":"abc"}]}'})
+
+      messages = []
+      allow(client).to receive(:log) { |message| messages << message }
+
+      client.create_post(ghost_post, status: "draft")
+
+      expect(messages).to eq([
+        "rate limited (459), retrying in 0s (attempt 1/#{GhostClient::MAX_RETRIES})",
+        "rate limited (459), retrying in 0s (attempt 2/#{GhostClient::MAX_RETRIES})"
+      ])
     end
   end
 

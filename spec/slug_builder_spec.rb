@@ -51,19 +51,73 @@ RSpec.describe SlugBuilder do
     expect(slug).not_to end_with("-")
   end
 
-  it "disambiguates further when colliding episodes also share a year" do
+  it "escalates to the full date when colliding episodes share a year but not a day" do
     a = Episode.new(guid: "guid-a", title: "Rivals Collide", published_at: Time.utc(2023, 5, 1))
     b = Episode.new(guid: "guid-b", title: "Rivals Collide", published_at: Time.utc(2023, 9, 1))
     same_year_builder = SlugBuilder.new([a, b])
 
     slugs = [same_year_builder.slug_for(a), same_year_builder.slug_for(b)]
     expect(slugs.uniq.size).to eq(2)
-    expect(slugs).to all(start_with("2023-rivals-collide"))
+    expect(slugs).to contain_exactly(
+      "2023-05-01-rivals-collide",
+      "2023-09-01-rivals-collide"
+    )
+  end
+
+  it "gives 3+ same-year colliding episodes distinct full-date slugs" do
+    a = Episode.new(guid: "guid-a", title: "Multi Collide", published_at: Time.utc(2024, 3, 1))
+    b = Episode.new(guid: "guid-b", title: "Multi Collide", published_at: Time.utc(2024, 6, 15))
+    c = Episode.new(guid: "guid-c", title: "Multi Collide", published_at: Time.utc(2024, 11, 30))
+    set = [a, b, c]
+    same_year_builder = SlugBuilder.new(set)
+
+    slugs = set.map { |e| same_year_builder.slug_for(e) }
+    expect(slugs.uniq.size).to eq(3)
+    expect(slugs).to contain_exactly(
+      "2024-03-01-multi-collide",
+      "2024-06-15-multi-collide",
+      "2024-11-30-multi-collide"
+    )
+  end
+
+  it "falls back to the guid ordinal when colliding episodes share the exact same full date" do
+    a = Episode.new(guid: "guid-a", title: "Same Day Collide", published_at: Time.utc(2023, 5, 1))
+    b = Episode.new(guid: "guid-b", title: "Same Day Collide", published_at: Time.utc(2023, 5, 1))
+    same_date_builder = SlugBuilder.new([a, b])
+
+    slugs = [same_date_builder.slug_for(a), same_date_builder.slug_for(b)]
+    expect(slugs.uniq.size).to eq(2)
+    expect(slugs).to all(start_with("2023-05-01-same-day-collide"))
+    expect(slugs).to contain_exactly(
+      "2023-05-01-same-day-collide-1",
+      "2023-05-01-same-day-collide-2"
+    )
   end
 
   it "produces identical slugs across separate builder instances, including a same-year collision" do
     a = Episode.new(guid: "guid-a", title: "Rivals Collide", published_at: Time.utc(2023, 5, 1))
     b = Episode.new(guid: "guid-b", title: "Rivals Collide", published_at: Time.utc(2023, 9, 1))
+    set = [a, b]
+
+    slugs_one = set.map { |e| SlugBuilder.new(set).slug_for(e) }
+    slugs_two = set.map { |e| SlugBuilder.new(set).slug_for(e) }
+    expect(slugs_one).to eq(slugs_two)
+  end
+
+  it "produces identical slugs across separate builder instances for the full-date branch" do
+    a = Episode.new(guid: "guid-a", title: "Multi Collide", published_at: Time.utc(2024, 3, 1))
+    b = Episode.new(guid: "guid-b", title: "Multi Collide", published_at: Time.utc(2024, 6, 15))
+    c = Episode.new(guid: "guid-c", title: "Multi Collide", published_at: Time.utc(2024, 11, 30))
+    set = [a, b, c]
+
+    slugs_one = set.map { |e| SlugBuilder.new(set).slug_for(e) }
+    slugs_two = set.map { |e| SlugBuilder.new(set).slug_for(e) }
+    expect(slugs_one).to eq(slugs_two)
+  end
+
+  it "produces identical slugs across separate builder instances for the same-full-date ordinal branch" do
+    a = Episode.new(guid: "guid-a", title: "Same Day Collide", published_at: Time.utc(2023, 5, 1))
+    b = Episode.new(guid: "guid-b", title: "Same Day Collide", published_at: Time.utc(2023, 5, 1))
     set = [a, b]
 
     slugs_one = set.map { |e| SlugBuilder.new(set).slug_for(e) }

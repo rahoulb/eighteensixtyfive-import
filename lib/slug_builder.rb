@@ -6,11 +6,14 @@ require "digest"
 #
 # Collisions (four in the live feed, all repeat fixtures) are resolved by
 # prefixing the publication year. If two colliding episodes also share a
-# year, they are further disambiguated with a stable ordinal, ranked by
-# guid — sorting by guid (rather than feed/array order) keeps the tiebreak
-# deterministic across separate runs. Titles that slugify to nothing (all
-# non-ASCII, or all punctuation) fall back to a guid-based slug so a post
-# never gets an empty or malformed identity key.
+# year, the full publication date (YYYY-MM-DD) is tried next — a date is
+# meaningful to a reader in a way an ordinal suffix is not. If they also
+# share the exact same date, they are disambiguated with a stable ordinal,
+# ranked by guid — sorting by guid (rather than feed/array order) keeps the
+# tiebreak deterministic across separate runs, and guarantees uniqueness can
+# never fail. Titles that slugify to nothing (all non-ASCII, or all
+# punctuation) fall back to a guid-based slug so a post never gets an empty
+# or malformed identity key.
 class SlugBuilder
   MAX_LENGTH = 180
 
@@ -28,13 +31,22 @@ class SlugBuilder
     same_year = group.select { |e| e.published_at.year == episode.published_at.year }
     return year_prefixed if same_year.size <= 1
 
-    ordinal = same_year
+    date_prefixed = truncate("#{date_key(episode)}-#{base}")
+
+    same_date = same_year.select { |e| date_key(e) == date_key(episode) }
+    return date_prefixed if same_date.size <= 1
+
+    ordinal = same_date
       .sort_by { |e| e.guid.to_s }
       .find_index { |e| e.guid == episode.guid } + 1
-    truncate("#{year_prefixed}-#{ordinal}")
+    truncate("#{date_prefixed}-#{ordinal}")
   end
 
   private
+
+  def date_key(episode)
+    episode.published_at.strftime("%Y-%m-%d")
+  end
 
   # Base slugs (post fallback) claimed by more than one episode, mapped to
   # their full episode group.

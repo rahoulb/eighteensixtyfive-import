@@ -32,15 +32,18 @@ class Importer
       end
 
       created = @client.create_post(post, status: status)
+      created_slug = created && created["slug"]
 
       # Ghost uniquifies slugs across posts *and* pages. post_exists? only
       # checks posts, so a collision with a page slug 404s the existence
       # check, Ghost silently stores this under e.g. "-2", and a re-run
       # would keep creating duplicates while every run reports success.
-      # Catch that here rather than trusting a 200 response blindly.
-      if created["slug"] != post.slug
-        failed << [post.slug, "Ghost stored this under slug #{created["slug"].inspect} instead of #{post.slug.inspect} — probable collision with an existing post or page slug"]
-        log "FAIL   #{post.slug}: created as #{created["slug"]}"
+      # Catch that here rather than trusting a 200 response blindly. Guard
+      # against create_post returning nil too — undocumented, but a raise
+      # here would abort the whole run instead of failing one episode.
+      if created_slug != post.slug
+        failed << [post.slug, "Ghost stored this under slug #{created_slug.inspect} instead of #{post.slug.inspect} — probable collision with an existing post or page slug"]
+        log "FAIL   #{post.slug}: created as #{created_slug.inspect}"
         next
       end
 

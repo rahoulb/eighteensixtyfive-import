@@ -70,6 +70,17 @@ RSpec.describe Importer do
     expect(result.failed.first.last).to include("group-of-death-episode-10-aftermath-2")
   end
 
+  it "records a failure rather than raising when create_post returns nil, and keeps going" do
+    allow(client).to receive(:post_exists?).and_return(false)
+    allow(client).to receive(:create_post).and_return(nil)
+
+    result = importer.import(limit: 2, status: "draft")
+
+    expect(result.succeeded).to eq(0)
+    expect(result.failed.size).to eq(2)
+    expect(client).to have_received(:create_post).twice
+  end
+
   it "records a failure and keeps going rather than aborting the run" do
     allow(client).to receive(:post_exists?).and_return(false)
     allow(client).to receive(:create_post).and_raise(GhostClient::Error, "boom")

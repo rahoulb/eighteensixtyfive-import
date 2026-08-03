@@ -81,9 +81,11 @@ class GhostClient
     OpenSSL::SSL::SSLError
   ].freeze
 
-  def initialize(admin_url:, key:)
+  def initialize(admin_url:, key:, delay: DEFAULT_REQUEST_DELAY_SECONDS)
     @admin_url = admin_url.chomp("/")
     @key = key
+    @delay = delay
+    @paced = false
   end
 
   def post_exists?(slug)
@@ -151,6 +153,8 @@ class GhostClient
   end
 
   def send_once(verb, path, body)
+    pace!
+
     uri = URI("#{@admin_url}/ghost/api/admin#{path}")
     req = verb.new(uri)
     req["Authorization"] = "Ghost #{token}"
@@ -178,6 +182,14 @@ class GhostClient
     else
       TRANSIENT_BACKOFF_BASE_SECONDS * (2**attempt)
     end
+  end
+
+  # Enforces the minimum gap between the start of consecutive requests. No
+  # delay before a client's first request — pacing is between requests, not
+  # a startup tax on single-request use (e.g. --check).
+  def pace!
+    sleep(@delay) if @paced && @delay.positive?
+    @paced = true
   end
 
   def parse(response)

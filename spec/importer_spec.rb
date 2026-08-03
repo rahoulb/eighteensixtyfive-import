@@ -102,7 +102,10 @@ RSpec.describe Importer do
   describe "network resilience (end-to-end through a real GhostClient)" do
     let(:admin_url) { "https://example.ghost.io" }
     let(:key) { "6413bfa26a4a1a00013d1c1c:9f3ba2ae1c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f" }
-    let(:real_client) { GhostClient.new(admin_url: admin_url, key: key) }
+    # delay: 0 disables inter-request pacing — these tests assert on
+    # per-episode outcomes, not on pacing, and would otherwise sleep for
+    # real between the several requests each example makes.
+    let(:real_client) { GhostClient.new(admin_url: admin_url, key: key, delay: 0) }
     subject(:importer) { described_class.new(client: real_client, episodes: episodes, transformer: transformer) }
 
     it "records a transient network error on one episode as a failure and continues to the next" do

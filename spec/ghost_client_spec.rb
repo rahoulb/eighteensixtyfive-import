@@ -3,7 +3,11 @@ require "spec_helper"
 RSpec.describe GhostClient do
   let(:admin_url) { "https://example.ghost.io" }
   let(:key) { "6413bfa26a4a1a00013d1c1c:9f3ba2ae1c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f" }
-  subject(:client) { described_class.new(admin_url: admin_url, key: key) }
+  # delay: 0 disables inter-request pacing for every test in this file that
+  # isn't specifically about pacing — otherwise every request the shared
+  # `client` makes would sleep for real. See "request pacing" below for
+  # dedicated coverage of the feature itself.
+  subject(:client) { described_class.new(admin_url: admin_url, key: key, delay: 0) }
 
   let(:ghost_post) do
     GhostPost.new(
@@ -282,6 +286,49 @@ RSpec.describe GhostClient do
           {status: 201, body: '{"posts":[{"id":"abc"}]}'})
 
       expect(client.create_post(ghost_post, status: "draft")["id"]).to eq("abc")
+    end
+  end
+
+  # No pacing at all between requests was the root cause of the 459 storm
+  # above: 539 episodes' worth of requests went out as fast as Ruby could
+  # manage. This paces every request GhostClient sends, independent of any
+  # retry backoff.
+  describe "request pacing" do
+    it "does not delay before a client's first request" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_return(status: 404, body: "{}")
+      paced_client = described_class.new(admin_url: admin_url, key: key, delay: 5)
+
+      expect(paced_client).not_to receive(:sleep)
+
+      paced_client.post_exists?("test-episode")
+    end
+
+    it "delays by the configured amount before the second and later requests" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_return(status: 404, body: "{}")
+      paced_client = described_class.new(admin_url: admin_url, key: key, delay: 5)
+      delays = []
+      allow(paced_client).to receive(:sleep) { |seconds| delays << seconds }
+
+      paced_client.post_exists?("test-episode")
+      paced_client.post_exists?("test-episode")
+      paced_client.post_exists?("test-episode")
+
+      expect(delays).to eq([5, 5])
+    end
+
+    it "defaults to DEFAULT_REQUEST_DELAY_SECONDS when no delay is configured" do
+      stub_request(:get, "#{admin_url}/ghost/api/admin/posts/slug/test-episode/")
+        .to_return(status: 404, body: "{}")
+      default_client = described_class.new(admin_url: admin_url, key: key)
+      delays = []
+      allow(default_client).to receive(:sleep) { |seconds| delays << seconds }
+
+      default_client.post_exists?("test-episode")
+      default_client.post_exists?("test-episode")
+
+      expect(delays).to eq([GhostClient::DEFAULT_REQUEST_DELAY_SECONDS])
     end
   end
 end

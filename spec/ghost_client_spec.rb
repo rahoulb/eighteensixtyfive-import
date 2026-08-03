@@ -138,6 +138,89 @@ RSpec.describe GhostClient do
     end
   end
 
+  describe "#update_post" do
+    it "sends the given fields plus updated_at, and returns the post" do
+      stub = stub_request(:put, "#{admin_url}/ghost/api/admin/posts/abc/")
+        .with { |req|
+          body = JSON.parse(req.body)["posts"].first
+          body["feature_image"] == "https://cdn/europa.jpg" &&
+            body["feature_image_alt"] == "The view from the Trent End" &&
+            body["updated_at"] == "2024-03-02T10:00:00Z"
+        }
+        .to_return(status: 200, body: '{"posts":[{"id":"abc","feature_image":"https://cdn/europa.jpg"}]}')
+
+      returned = client.update_post(id: "abc", updated_at: "2024-03-02T10:00:00Z", fields: {
+        feature_image: "https://cdn/europa.jpg",
+        feature_image_alt: "The view from the Trent End"
+      })
+
+      expect(stub).to have_been_requested
+      expect(returned["feature_image"]).to eq("https://cdn/europa.jpg")
+    end
+
+    it "never passes a newsletter parameter, so editing a published post is silent" do
+      stub_request(:put, "#{admin_url}/ghost/api/admin/posts/abc/")
+        .to_return(status: 200, body: '{"posts":[{"id":"abc"}]}')
+
+      client.update_post(id: "abc", updated_at: "x", fields: {feature_image: "https://cdn/x.jpg"})
+
+      expect(a_request(:put, /newsletter/)).not_to have_been_made
+    end
+  end
+
+  describe "#upload_image" do
+    let(:image) { File.expand_path("fixtures/tiny.jpg", __dir__) }
+
+    it "posts the file as multipart and returns the URL Ghost assigns" do
+      stub = stub_request(:post, "#{admin_url}/ghost/api/admin/images/upload/")
+        .with { |req|
+          req.headers["Content-Type"].start_with?("multipart/form-data") &&
+            req.body.include?("filename=\"tiny.jpg\"") &&
+            req.body.include?("image/jpeg") &&
+            req.body.include?(File.binread(image)) &&
+            req.body.include?("image") # the purpose field
+        }
+        .to_return(status: 201, body: '{"images":[{"url":"https://cdn/content/images/2026/08/tiny.jpg","ref":null}]}')
+
+      expect(client.upload_image(image)).to eq("https://cdn/content/images/2026/08/tiny.jpg")
+      expect(stub).to have_been_requested
+    end
+
+    it "still authenticates, even though the block owns the body" do
+      stub = stub_request(:post, "#{admin_url}/ghost/api/admin/images/upload/")
+        .with(headers: {"Accept-Version" => "v5.0"}) { |req| req.headers["Authorization"].start_with?("Ghost ") }
+        .to_return(status: 201, body: '{"images":[{"url":"https://cdn/x.jpg"}]}')
+
+      client.upload_image(image)
+
+      expect(stub).to have_been_requested
+    end
+
+    it "rebuilds the body on a retry, so the replayed attempt is not empty" do
+      bodies = []
+      stub_request(:post, "#{admin_url}/ghost/api/admin/images/upload/")
+        .with { |req|
+          bodies << req.body
+          true
+        }
+        .to_return({status: 459, body: ""},
+          {status: 201, body: '{"images":[{"url":"https://cdn/x.jpg"}]}'})
+      allow(client).to receive(:sleep)
+
+      expect(client.upload_image(image)).to eq("https://cdn/x.jpg")
+      expect(bodies.size).to eq(2)
+      expect(bodies.last).to include(File.binread(image))
+    end
+
+    it "raises when Ghost rejects the upload" do
+      stub_request(:post, "#{admin_url}/ghost/api/admin/images/upload/")
+        .to_return(status: 413, body: '{"errors":[{"message":"File is too large"}]}')
+
+      expect { client.upload_image(image) }
+        .to raise_error(GhostClient::Error, /413.*too large/)
+    end
+  end
+
   describe "#find_by_tag" do
     it "pages through all results" do
       stub_request(:get, "#{admin_url}/ghost/api/admin/posts/")

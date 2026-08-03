@@ -1,0 +1,56 @@
+#!/usr/bin/env ruby
+
+require "optparse"
+require "bundler/setup"
+
+root = File.expand_path("..", __dir__)
+Dir[File.join(root, "lib", "*.rb")].sort.each { |f| require f }
+
+options = {limit: nil, dry_run: false, delay: GhostClient::DEFAULT_REQUEST_DELAY_SECONDS}
+
+OptionParser.new do |opts|
+  opts.banner = "Usage: bin/backfill-images [options]"
+  opts.on("--limit N", Integer, "Only update the first N posts that need an image") { |v| options[:limit] = v }
+  opts.on("--dry-run", "Print the image each post would get; upload and write nothing") { options[:dry_run] = true }
+  opts.on("--delay SECONDS", Float,
+    "Pause between Ghost requests, seconds (default #{GhostClient::DEFAULT_REQUEST_DELAY_SECONDS})") { |v| options[:delay] = v }
+end.parse!
+
+# Same reasoning as bin/import: 0 is an explicit opt-out of pacing, negative
+# reads like a typo and would silently restore the unpaced behaviour that
+# tripped Ghost Pro's edge rate limiter mid-import.
+if options[:delay] < 0
+  abort "--delay must be zero or a positive number of seconds (got #{options[:delay]}) — a negative value would " \
+    "silently disable pacing between requests"
+end
+
+env = File.join(root, ".env")
+if File.exist?(env)
+  File.readlines(env).each do |line|
+    next if line.strip.empty? || line.start_with?("#")
+
+    key, value = line.strip.split("=", 2)
+    ENV[key] ||= value
+  end
+end
+
+key = ENV["GHOST_ADMIN_KEY"] or abort "GHOST_ADMIN_KEY not set — copy .env.example to .env"
+url = ENV["GHOST_ADMIN_URL"] or abort "GHOST_ADMIN_URL not set — copy .env.example to .env"
+
+missing = FeatureImages::CATALOGUE.reject { |image| File.exist?(image.path(FeatureImages::DIR)) }
+abort "missing image files: #{missing.map(&:filename).join(", ")}" if missing.any?
+
+client = GhostClient.new(admin_url: url, key: key, delay: options[:delay])
+backfill = FeatureImageBackfill.new(client: client, cache_path: File.join(root, "tmp", "uploaded-images.json"))
+
+if options[:dry_run]
+  plan = backfill.plan(limit: options[:limit])
+  plan.each { |slug, filename| puts "#{filename.ljust(16)} #{slug}" }
+  puts "#{plan.size} posts would be updated"
+  puts plan.group_by(&:last).transform_values(&:size).sort.map { |f, n| "  #{f}: #{n}" }
+  exit
+end
+
+result = backfill.run(limit: options[:limit])
+puts result.summary
+exit(result.failed.empty? ? 0 : 1)

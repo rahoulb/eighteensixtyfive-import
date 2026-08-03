@@ -57,9 +57,9 @@ class Importer
     Result.new(succeeded: succeeded, skipped: skipped, failed: failed)
   end
 
-  # Publishes imported drafts with their real dates. Ghost nulls published_at
-  # on drafts, so bulk-publishing in Ghost Admin would stamp every episode
-  # with today — this replays each episode's actual publication date instead.
+  # Publishes imported drafts with their real dates. Ghost keeps published_at
+  # on a draft, but bulk-publishing through Ghost Admin restamps it — this
+  # replays each episode's actual publication date instead.
   def publish_all(limit: nil)
     by_slug = selected(limit).to_h { |post| [post.slug, post] }
     succeeded = 0

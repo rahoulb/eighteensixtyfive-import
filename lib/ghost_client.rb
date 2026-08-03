@@ -3,6 +3,7 @@ require "json"
 require "jwt"
 require "uri"
 require "openssl"
+require "digest"
 
 # Thin Ghost Admin API client. Knows nothing about podcasts.
 #
@@ -114,13 +115,38 @@ class GhostClient
   # Publishes with the episode's real date. Ghost only emails members when a
   # newsletter parameter is supplied, so this is silent by construction.
   def publish(id:, updated_at:, published_at:)
-    body = {posts: [{
+    update_post(id: id, updated_at: updated_at, fields: {
       status: "published",
-      published_at: iso8601(published_at),
-      updated_at: updated_at
-    }]}
+      published_at: iso8601(published_at)
+    })
+  end
+
+  # Sets arbitrary fields on an existing post. Ghost requires the post's
+  # current updated_at as a collision check: send a stale one and it refuses
+  # the edit rather than silently clobbering someone else's change.
+  #
+  # Silent for the same reason as #publish — no newsletter parameter, so no
+  # member email, even on a published post.
+  def update_post(id:, updated_at:, fields:)
+    body = {posts: [fields.merge(updated_at: updated_at)]}
 
     parse(request(Net::HTTP::Put, "/posts/#{id}/", body)).fetch("posts").first
+  end
+
+  # Uploads an image to Ghost's own storage and returns its public URL.
+  #
+  # The body is built in full and re-read from disk on every attempt, rather
+  # than streamed from an open handle: #request replays this block on a retry,
+  # and a consumed IO would make the second attempt upload an empty file.
+  # These images are a few hundred KB each, so holding one in memory is free.
+  def upload_image(path, content_type: "image/jpeg")
+    response = request(Net::HTTP::Post, "/images/upload/") do |req|
+      body = multipart(File.basename(path), File.binread(path), content_type)
+      req["Content-Type"] = "multipart/form-data; boundary=#{body.boundary}"
+      req.body = body.payload
+    end
+
+    parse(response).fetch("images").first.fetch("url")
   end
 
   def find_by_tag(tag)
@@ -140,12 +166,37 @@ class GhostClient
 
   private
 
+  Multipart = Struct.new(:boundary, :payload)
+
+  # Builds a two-part form: the image, and Ghost's required "purpose" field.
+  #
+  # Hand-rolled rather than Net::HTTP#set_form, which streams from an IO — a
+  # stream is consumed by the first attempt and would leave a retry sending
+  # nothing. The boundary is derived from a digest of the file, which makes it
+  # deterministic (so a test can assert on the body) while ruling out the one
+  # way a fixed boundary can fail: appearing inside the binary it delimits.
+  def multipart(filename, contents, content_type)
+    boundary = "----1865Import#{Digest::SHA256.hexdigest(contents)[0, 24]}"
+
+    payload = +"".b
+    payload << "--#{boundary}\r\n".b
+    payload << "Content-Disposition: form-data; name=\"file\"; filename=\"#{filename}\"\r\n".b
+    payload << "Content-Type: #{content_type}\r\n\r\n".b
+    payload << contents.b
+    payload << "\r\n--#{boundary}\r\n".b
+    payload << "Content-Disposition: form-data; name=\"purpose\"\r\n\r\n".b
+    payload << "image".b
+    payload << "\r\n--#{boundary}--\r\n".b
+
+    Multipart.new(boundary: boundary, payload: payload)
+  end
+
   # Retries on 429 and transient upstream errors (502/503/504) with
   # exponential backoff. Ghost documents no rate limit for bulk creation, so
   # this is precautionary rather than tuned.
-  def request(verb, path, body = nil)
+  def request(verb, path, body = nil, &configure)
     (0..MAX_RETRIES).each do |attempt|
-      response = send_once(verb, path, body)
+      response = send_once(verb, path, body, &configure)
       return response unless RETRYABLE_STATUSES.include?(response.code.to_i) && attempt < MAX_RETRIES
 
       wait = backoff_seconds(response, attempt)
@@ -154,6 +205,10 @@ class GhostClient
     end
   end
 
+  # A block, when given, owns the request body and its Content-Type — that's
+  # how #upload_image builds a multipart form instead of JSON. Auth and
+  # Accept-Version are set either way, and it runs afresh on every retry so a
+  # replayed attempt gets a complete body.
   def send_once(verb, path, body)
     pace!
 
@@ -161,8 +216,13 @@ class GhostClient
     req = verb.new(uri)
     req["Authorization"] = "Ghost #{token}"
     req["Accept-Version"] = API_VERSION
-    req["Content-Type"] = "application/json"
-    req.body = JSON.generate(body) if body
+
+    if block_given?
+      yield req
+    else
+      req["Content-Type"] = "application/json"
+      req.body = JSON.generate(body) if body
+    end
 
     Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https",
       open_timeout: OPEN_TIMEOUT_SECONDS, read_timeout: READ_TIMEOUT_SECONDS) do |http|
